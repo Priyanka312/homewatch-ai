@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../lib/timeline.js';
 
+const DEMO_RTSP = 'rtsp://demo.homewatch.ai/front-porch';
 const SUGGESTIONS = ['Was a package delivered?', 'Did anyone take the package?', 'How long was the package on the porch?', 'Who came to the door?'];
 const textOnly = (f) => ({ id: f.id, t: f.t, label: f.label, summary: f.summary, people: f.people, objects: f.objects, tags: f.tags, doors: f.doors });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,13 +56,15 @@ export default function HomeWatch() {
   const [ruleText, setRuleText] = useState('');
   const [events, setEvents] = useState([]);
   const [toast, setToast] = useState(null);
-  const [msgs, setMsgs] = useState([{ role: 'assistant', content: "Hi! Pick a video and press Analyze. Then talk to me about anything the camera saw." }]);
+  const [msgs, setMsgs] = useState([{ role: 'assistant', content: "Hi! Connect a camera (or open a recording) and I'll start watching. Talk to me any time about what I've seen." }]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
   const [canListen, setCanListen] = useState(false);
   const [rtsp, setRtsp] = useState('');
   const [rtspNote, setRtspNote] = useState('');
+  const [watching, setWatching] = useState(false); // live camera mode
+  const liveRef = useRef({ next: 0, busy: false, started: 0, n: 0 });
 
   const videoRef = useRef(null);
   const stopRef = useRef(false);
@@ -82,6 +85,38 @@ export default function HomeWatch() {
     if (source?.url?.startsWith('blob:') && source.url !== src.url) URL.revokeObjectURL(source.url);
     setSource(src); setFrames([]); framesRef.current = []; setEvents([]); eventsRef.current = []; setError('');
     setProgress({ running: false, done: 0, total: 0 });
+    setWatching(false); liveRef.current = { next: 0, busy: false, started: 0, n: 0 };
+    if (src.live) setTimeout(() => startWatching(), 300);
+  }
+
+  // ---- Live camera: watch the feed as it plays, logging a frame every `interval` seconds ----
+  function startWatching() {
+    const v = videoRef.current; if (!v) return;
+    stopRef.current = false; setError('');
+    liveRef.current = { next: v.currentTime, busy: false, started: liveRef.current.started || Date.now(), n: liveRef.current.n };
+    setWatching(true);
+    v.loop = true; v.play().catch(() => {});
+  }
+  function stopWatching() { setWatching(false); videoRef.current?.pause(); }
+  async function onTimeUpdate() {
+    const v = videoRef.current, L = liveRef.current;
+    if (!watching || !v || L.busy) return;
+    if (v.currentTime + 0.5 < L.next - interval) L.next = v.currentTime; // the feed looped back to the start
+    if (v.currentTime < L.next) return;
+    L.busy = true; L.next = v.currentTime + interval;
+    try {
+      const image = grab(v, 640), thumb = grab(v, 192);
+      const now = new Date();
+      const d = await postRetry('/api/describe', { image });
+      L.n += 1;
+      const frame = { id: `f${L.n}`, t: (now - L.started) / 1000, label: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), ...d, image, thumb };
+      framesRef.current = [...framesRef.current, frame].slice(-400);
+      setFrames(framesRef.current);
+      await checkAlerts(frame, true);
+    } catch (e) {
+      setError(e.message || 'Something went wrong while watching.');
+      if (e.status === 503) stopWatching();
+    } finally { L.busy = false; }
   }
   function onUpload(e) {
     const f = e.target.files?.[0];
@@ -123,7 +158,7 @@ export default function HomeWatch() {
     setProgress((p) => ({ ...p, running: false }));
   }
 
-  async function checkAlerts(frame) {
+  async function checkAlerts(frame, live = false) {
     const active = rulesRef.current;
     if (!active.length) return;
     try {
@@ -136,6 +171,7 @@ export default function HomeWatch() {
         eventsRef.current = [...eventsRef.current, ev];
         setEvents(eventsRef.current);
         setToast(ev);
+        if (live) speak(`Alert. ${f.reason}`);
       }
     } catch { /* alerts are best effort; analysis continues */ }
   }
@@ -159,7 +195,7 @@ export default function HomeWatch() {
     const history = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => ({ role: m.role, content: m.content }));
     setMsgs((m) => [...m, { role: 'user', content: question }]); setText('');
     if (!framesRef.current.length) {
-      const a = 'I have not looked at any footage yet. Pick a video and press Analyze first.';
+      const a = 'I have not seen anything yet. Connect the demo camera or open a recording first.';
       setMsgs((m) => [...m, { role: 'assistant', content: a }]); if (spoken) speak(a); return;
     }
     setBusy(true);
@@ -203,8 +239,14 @@ export default function HomeWatch() {
 
   function connectRtsp(e) {
     e.preventDefault();
-    setRtspNote(/^rtsp:\/\//i.test(rtsp.trim())
-      ? 'Home cameras live on your own Wi-Fi, so a website cannot reach them. Live RTSP cameras connect through the HomeWatch Bridge app on a computer at home (coming next). For now, try a sample clip or upload a recording.'
+    const url = rtsp.trim();
+    if (url.toLowerCase() === DEMO_RTSP) {
+      const demo = samples[0];
+      if (demo) { setRtspNote('Connected to the demo camera stream.'); choose({ name: `CAM 01 · ${demo.name}`, url: `/samples/${demo.file}`, live: true }); }
+      return;
+    }
+    setRtspNote(/^rtsp:\/\//i.test(url)
+      ? `Home cameras live on your own Wi-Fi, so a website cannot reach them directly. Real cameras will connect through the HomeWatch Bridge on a computer at home. To try live mode now, use the demo stream: ${DEMO_RTSP}`
       : 'Enter an address that starts with rtsp://');
   }
 
@@ -224,16 +266,22 @@ export default function HomeWatch() {
 
       <main className="wrap">
         <section className="sources" aria-label="Video source">
-          <span className="note">Source</span>
+          <span className="note">Cameras</span>
           {samples.map((s) => (
-            <button key={s.file} className={`src ${source?.url === `/samples/${s.file}` ? 'on' : ''}`} onClick={() => choose({ name: s.name, url: `/samples/${s.file}` })}>{s.name} · sample</button>
+            <button key={`cam-${s.file}`} className={`src ${source?.live && source.url === `/samples/${s.file}` ? 'on' : ''}`} onClick={() => choose({ name: `CAM 01 · ${s.name}`, url: `/samples/${s.file}`, live: true })}>
+              <span className="dot" aria-hidden="true" />CAM 01 · {s.name} (demo camera)
+            </button>
+          ))}
+          <span className="note" style={{ marginLeft: 6 }}>Recordings</span>
+          {samples.map((s) => (
+            <button key={`rec-${s.file}`} className={`src ${!source?.live && source?.url === `/samples/${s.file}` ? 'on' : ''}`} onClick={() => choose({ name: s.name, url: `/samples/${s.file}` })}>{s.name} recording</button>
           ))}
           <label className="src dash" style={{ display: 'inline-flex', alignItems: 'center' }}>
             Upload video<input type="file" accept="video/*" onChange={onUpload} className="sr" />
           </label>
           <form className="rtsp" onSubmit={connectRtsp}>
             <label htmlFor="rtsp" className="sr">Camera stream address</label>
-            <input id="rtsp" className="field" value={rtsp} onChange={(e) => setRtsp(e.target.value)} placeholder="rtsp://camera-on-your-wifi:554/stream1" />
+            <input id="rtsp" className="field" value={rtsp} onChange={(e) => setRtsp(e.target.value)} placeholder={`rtsp://… (try ${DEMO_RTSP})`} />
             <button className="btn">Connect camera</button>
           </form>
           {rtspNote && <p className="note" style={{ flexBasis: '100%', margin: 0 }}>{rtspNote}</p>}
@@ -242,17 +290,21 @@ export default function HomeWatch() {
         <div className="row">
           <section className="main" aria-label="Camera view">
             <div className="video">
-              {source ? <video ref={videoRef} src={source.url} controls muted playsInline /> : <span>Pick a sample clip or upload a video</span>}
+              {source ? <video ref={videoRef} src={source.url} controls={!source.live} muted playsInline loop={Boolean(source.live)} onTimeUpdate={onTimeUpdate} /> : <span>Connect a camera or open a recording</span>}
+              {source?.live && <span className="tag" style={{ bottom: 12, right: 12 }}><span className={`dot ${watching ? 'on' : ''}`} aria-hidden="true" />{watching ? `LIVE · ${source.name}` : `Paused · ${source.name}`}</span>}
             </div>
             {latest && <div className="seen"><b>Seen at {latest.label}:</b> {latest.summary}</div>}
             <div className="controls">
-              <button className="btn" onClick={analyze} disabled={!source || progress.running || complete}>{progress.running ? 'Analyzing…' : complete ? 'Analysis complete' : frames.length ? 'Continue analysis' : 'Analyze'}</button>
+              {source?.live
+                ? (watching ? <button className="btn ghost" onClick={stopWatching}>Stop watching</button> : <button className="btn" onClick={startWatching}>Start watching</button>)
+                : <button className="btn" onClick={analyze} disabled={!source || progress.running || complete}>{progress.running ? 'Analyzing…' : complete ? 'Analysis complete' : frames.length ? 'Continue analysis' : 'Analyze recording'}</button>}
               {progress.running && <button className="btn ghost" onClick={() => { stopRef.current = true; }}>Stop</button>}
-              <label className="chip">Every <select value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))} disabled={progress.running || frames.length > 0} style={{ background: 'transparent', color: 'inherit', border: 0 }}>
+              <label className="chip">Every <select value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))} disabled={progress.running || (!source?.live && frames.length > 0)} style={{ background: 'transparent', color: 'inherit', border: 0 }}>
                 {[5, 10, 20, 30].map((s) => <option key={s} value={s} style={{ color: '#000' }}>{s} s</option>)}
               </select></label>
               <span className="chip"><b>{frames.length}</b> moments logged</span>
-              {progress.total > 0 && <span className="bar" aria-label={`${pct}% analyzed`}><i style={{ width: `${pct}%` }} /></span>}
+              {source?.live && watching && <span className="chip"><b>Watching live</b> · alerts fire as it happens</span>}
+              {!source?.live && progress.total > 0 && <span className="bar" aria-label={`${pct}% analyzed`}><i style={{ width: `${pct}%` }} /></span>}
             </div>
             {error && <p className="err" role="alert">{error}</p>}
           </section>

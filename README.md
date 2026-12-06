@@ -6,8 +6,9 @@ Security cameras record all day and nobody watches. HomeWatch AI watches for you
 
 ## How it works
 ```
-Video (sample clip or upload)
-  → 1 frame every N seconds, cut in the browser
+Live demo camera (CAM 01 · Front porch, also reachable as rtsp://demo.homewatch.ai/front-porch)
+or a recording (sample or upload)
+  → 1 frame every N seconds, captured in the browser as the feed plays (live) or by scanning the file (recording)
   → Vision step: Groq vision model describes the frame (people, objects, doors)        [fixed step]
   → Timeline log (in your browser)
       ├─ Alert engine agent: checks your rules against each new frame, looks at recent
@@ -26,7 +27,8 @@ Next.js 16 · React 19 · Groq (vision `qwen/qwen3.6-27b`, text `openai/gpt-oss-
 
 ## Run it
 1. Vercel → import this repo → Settings → Environment Variables → `GROQ_API_KEY` → Redeploy. Turn off Deployment Protection > Vercel Authentication so others can open it.
-2. Add sample clips in `public/samples/` (see the README there).
+2. Open the site → **CAM 01 · Front porch (demo camera)** starts watching live. Alerts pop up (and are read aloud) as things happen; talk or type to the assistant any time.
+3. More clips: `public/samples/` (see the README there).
 
 Local: `npm install && npm run dev` · Tests: `npm test`
 
