@@ -105,3 +105,16 @@ test('frame ids in answers become clock times', async () => {
   const out = tidyIds('crouched on the porch (frame f100) and left (frame f105).', [{ id: 'f100', label: '2:02:04 PM' }, { id: 'f105', label: '2:02:09 PM' }]);
   assert.equal(out, 'crouched on the porch (at 2:02:04 PM) and left (at 2:02:09 PM).');
 });
+
+test('agent survives the model inventing a tool', async () => {
+  const { runAgent } = await import('../lib/agents.js');
+  let n = 0;
+  const call = async (body) => {
+    n++;
+    if (body.tools) { const e = new Error("Groq 400: Tool call validation failed: attempted to call tool 'json'"); e.code = 'upstream'; throw e; }
+    return { choices: [{ message: { content: '{"answer":"ok"}' } }] };
+  };
+  const r = await runAgent({ system: 's', user: 'u', tools: [], handlers: {}, call });
+  assert.equal(r.text, '{"answer":"ok"}');
+  assert.equal(n, 3);
+});
