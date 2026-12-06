@@ -10,7 +10,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function post(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || 'Request failed'); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(j.error || 'Request failed'); e.status = r.status; e.retryAfter = j.retryAfter; throw e; }
   return j;
 }
 // Retry politely when the free AI tier says "busy".
@@ -18,7 +18,7 @@ async function postRetry(url, body, tries = 4) {
   for (let i = 0; ; i++) {
     try { return await post(url, body); } catch (e) {
       if (e.status !== 429 || i >= tries - 1) throw e;
-      await sleep(4000 * (i + 1));
+      await sleep(Math.max(4000, (e.retryAfter || 0) * 1000) + i * 2000);
     }
   }
 }
@@ -28,7 +28,7 @@ function grab(video, width) {
   const scale = width / (video.videoWidth || width);
   c.width = Math.round((video.videoWidth || width) * scale); c.height = Math.round((video.videoHeight || width * 0.5625) * scale);
   c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', width > 300 ? 0.72 : 0.6);
+  return c.toDataURL('image/jpeg', width > 300 ? 0.7 : 0.6);
 }
 function seek(video, t) {
   return new Promise((resolve, reject) => {
@@ -80,6 +80,7 @@ export default function HomeWatch() {
   const [rtspNote, setRtspNote] = useState('');
   const [watching, setWatching] = useState(false); // live camera mode
   const liveRef = useRef({ next: 0, busy: false, started: 0, n: 0 });
+  const savedRef = useRef(null); // { step, frames: { "<second>": description } } for demo clips
 
   const videoRef = useRef(null);
   const stopRef = useRef(false);
@@ -102,6 +103,8 @@ export default function HomeWatch() {
     setSource(src); setFrames([]); framesRef.current = []; setEvents([]); eventsRef.current = []; setError('');
     setProgress({ running: false, done: 0, total: 0 });
     setWatching(false); liveRef.current = { next: 0, busy: false, started: 0, n: 0 };
+    savedRef.current = null;
+    if (src.saved) fetch(src.saved).then((r) => (r.ok ? r.json() : null)).then((j) => { savedRef.current = j; }).catch(() => {});
     if (src.live) setTimeout(() => startWatching(), 300);
   }
 
@@ -121,9 +124,11 @@ export default function HomeWatch() {
     if (v.currentTime < L.next) return;
     L.busy = true; L.next = v.currentTime + interval;
     try {
-      const image = grab(v, 640), thumb = grab(v, 192);
+      const image = grab(v, 384), thumb = grab(v, 192);
       const now = new Date();
-      const d = await postRetry('/api/describe', { image });
+      const saved = savedRef.current;
+      const key = saved ? String(Math.floor(v.currentTime / saved.step) * saved.step) : null;
+      const d = saved?.frames?.[key] || await postRetry('/api/describe', { image });
       L.n += 1;
       const frame = { id: `f${L.n}`, t: (now - L.started) / 1000, label: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), ...d, image, thumb };
       framesRef.current = [...framesRef.current, frame].slice(-400);
@@ -159,7 +164,7 @@ export default function HomeWatch() {
       if (stopRef.current) break;
       try {
         await seek(v, times[i]);
-        const image = grab(v, 640), thumb = grab(v, 192);
+        const image = grab(v, 384), thumb = grab(v, 192);
         const d = await postRetry('/api/describe', { image });
         const frame = { id: `f${i + 1}`, t: times[i], label: fmt(times[i]), ...d, image, thumb };
         framesRef.current = [...framesRef.current, frame];
@@ -193,6 +198,12 @@ export default function HomeWatch() {
         if (live) speak(`Alert. ${f.reason}`);
       }
     } catch { /* alerts are best effort; analysis continues */ }
+  }
+
+  function clearLog() {
+    framesRef.current = []; setFrames([]); eventsRef.current = []; setEvents([]); setError('');
+    liveRef.current = { ...liveRef.current, n: 0, started: Date.now() };
+    setProgress({ running: false, done: 0, total: 0 });
   }
 
   function addRule(e) {
@@ -261,7 +272,7 @@ export default function HomeWatch() {
     const url = rtsp.trim();
     if (url.toLowerCase() === DEMO_RTSP) {
       const demo = samples[0];
-      if (demo) { setRtspNote('Connected to the demo camera stream.'); choose({ name: `CAM 01 · ${demo.name}`, url: `/samples/${demo.file}`, live: true }); }
+      if (demo) { setRtspNote('Connected to the demo camera stream.'); choose({ name: `CAM 01 · ${demo.name}`, url: `/samples/${demo.file}`, live: true, saved: demo.saved ? `/samples/${demo.saved}` : null }); }
       return;
     }
     setRtspNote(/^rtsp:\/\//i.test(url)
@@ -287,7 +298,7 @@ export default function HomeWatch() {
         <section className="sources" aria-label="Video source">
           <span className="note">Cameras</span>
           {samples.map((s) => (
-            <button key={`cam-${s.file}`} className={`src ${source?.live && source.url === `/samples/${s.file}` ? 'on' : ''}`} onClick={() => choose({ name: `CAM 01 · ${s.name}`, url: `/samples/${s.file}`, live: true })}>
+            <button key={`cam-${s.file}`} className={`src ${source?.live && source.url === `/samples/${s.file}` ? 'on' : ''}`} onClick={() => choose({ name: `CAM 01 · ${s.name}`, url: `/samples/${s.file}`, live: true, saved: s.saved ? `/samples/${s.saved}` : null })}>
               <span className="dot" aria-hidden="true" />CAM 01 · {s.name} (demo camera)
             </button>
           ))}
@@ -322,6 +333,7 @@ export default function HomeWatch() {
                 {[5, 10, 20, 30].map((s) => <option key={s} value={s} style={{ color: '#000' }}>{s} s</option>)}
               </select></label>
               <span className="chip"><b>{frames.length}</b> moments logged</span>
+              {frames.length > 0 && <button className="btn ghost" onClick={clearLog} disabled={progress.running}>Clear</button>}
               {source?.live && watching && <span className="chip"><b>Watching live</b> · alerts fire as it happens</span>}
               {!source?.live && progress.total > 0 && <span className="bar" aria-label={`${pct}% analyzed`}><i style={{ width: `${pct}%` }} /></span>}
             </div>

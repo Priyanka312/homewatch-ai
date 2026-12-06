@@ -36,4 +36,6 @@ Local: `npm install && npm run dev` · Tests: `npm test`
 RTSP cameras sit on your home Wi-Fi, so a website can't reach them. The next step is a small **HomeWatch Bridge** that runs on a computer at home, pulls a frame every few seconds from the camera, and feeds the same agents. For testing without a camera, a sample clip can be streamed as RTSP with MediaMTX.
 
 ## Free-tier note
-One frame every 10 seconds is about 360 AI calls per hour of video, and Groq's free tier has daily limits, so the demo is meant for short clips (about 1 to 10 minutes). The app waits and retries when the AI is busy.
+Groq's free vision tier only accepts an image every several seconds, so:
+- **The demo camera** plays back descriptions the same vision AI wrote for the Front porch clip ahead of time (`public/samples/front-porch.frames.json`), in sync with the video. Alerts, conversation and the checker still run live. This keeps the demo reliable without paid quota.
+- **Uploaded videos and other cameras** are described live, with small 384 px frames, and the app waits as long as Groq asks when it is busy. Short clips (1 to 5 minutes) work best on the free tier.
