@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { searchFrames, spans, overview } from '../lib/timeline.js';
-import { chatAgent, alertAgent, validateClaim, stripTimes } from '../lib/agents.js';
+import { tidyIds, chatAgent, alertAgent, validateClaim, stripTimes } from '../lib/agents.js';
 
 const frames = [
   { id: 'f1', t: 0, label: '0:00', summary: 'Empty porch, door closed.', people: [], objects: [], tags: ['quiet'], doors: 'closed' },
@@ -98,4 +98,10 @@ test('search keeps the most recent matches when there are too many', () => {
   const r = searchFrames(many, { keywords: 'package', limit: 10 });
   assert.equal(r[r.length - 1].id, 'p49');
   assert.ok(r.some((x) => x.note));
+});
+
+test('frame ids in answers become clock times', async () => {
+  const { tidyIds } = await import('../lib/agents.js');
+  const out = tidyIds('crouched on the porch (frame f100) and left (frame f105).', [{ id: 'f100', label: '2:02:04 PM' }, { id: 'f105', label: '2:02:09 PM' }]);
+  assert.equal(out, 'crouched on the porch (at 2:02:04 PM) and left (at 2:02:09 PM).');
 });
