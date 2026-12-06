@@ -53,7 +53,7 @@ function pickVoice() {
 // Has anything that matters for alerts changed since the last frame?
 function signature(f) {
   const text = `${f.summary} ${(f.objects || []).join(' ')} ${(f.tags || []).join(' ')}`.toLowerCase();
-  const person = (f.people || []).length > 0 || /\b(person|people|man|woman|figure|someone)\b/.test(text);
+  const person = (f.people || []).length > 0 || (f.tags || []).some((t) => /^(person|people)$/i.test(t));
   const pkg = /\b(box|package|parcel|delivery)\b/.test(text);
   return { person, key: `${person}|${pkg}|${f.doors}` };
 }
@@ -112,28 +112,47 @@ export default function HomeWatch() {
   function startWatching() {
     const v = videoRef.current; if (!v) return;
     stopRef.current = false; setError('');
-    liveRef.current = { next: v.currentTime, busy: false, started: liveRef.current.started || Date.now(), n: liveRef.current.n };
+    liveRef.current = { next: v.currentTime, busy: false, started: liveRef.current.started || Date.now(), n: liveRef.current.n, lastKey: null };
     setWatching(true);
     v.loop = true; v.play().catch(() => {});
   }
   function stopWatching() { setWatching(false); videoRef.current?.pause(); }
+  // Alert checks run one at a time in the background, so they never hold up logging.
+  const alertQueue = useRef(Promise.resolve());
+  function queueAlert(frame) { alertQueue.current = alertQueue.current.then(() => checkAlerts(frame, true)).catch(() => {}); }
+
+  function logFrame(d, v, image, thumb, secondsAgo = 0) {
+    const L = liveRef.current; L.n += 1;
+    const now = new Date(Date.now() - secondsAgo * 1000);
+    const frame = { id: `f${L.n}`, t: (now - L.started) / 1000, label: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), ...d, image, thumb };
+    framesRef.current = [...framesRef.current, frame].slice(-400);
+    setFrames(framesRef.current); setError('');
+    queueAlert(frame);
+  }
+
   async function onTimeUpdate() {
     const v = videoRef.current, L = liveRef.current;
     if (!watching || !v || L.busy) return;
+    const saved = savedRef.current;
+    if (saved?.frames) {
+      // Demo camera: walk through every saved moment in order, catching up if playback ran ahead.
+      const step = saved.step, cur = Math.floor(v.currentTime / step) * step;
+      if (L.lastKey == null || cur < L.lastKey) L.lastKey = cur - step; // started, looped or jumped back
+      const keys = [];
+      for (let k = L.lastKey + step; k <= cur && keys.length < 6; k += step) keys.push(k);
+      if (!keys.length) return;
+      L.lastKey = keys[keys.length - 1];
+      const image = grab(v, 384), thumb = grab(v, 192);
+      for (const k of keys) { const d = saved.frames[String(k)]; if (d) logFrame(d, v, image, thumb, Math.max(0, v.currentTime - k)); }
+      return;
+    }
     if (v.currentTime + 0.5 < L.next - interval) L.next = v.currentTime; // the feed looped back to the start
     if (v.currentTime < L.next) return;
     L.busy = true; L.next = v.currentTime + interval;
     try {
       const image = grab(v, 384), thumb = grab(v, 192);
-      const now = new Date();
-      const saved = savedRef.current;
-      const key = saved ? String(Math.floor(v.currentTime / saved.step) * saved.step) : null;
-      const d = saved?.frames?.[key] || await postRetry('/api/describe', { image });
-      L.n += 1;
-      const frame = { id: `f${L.n}`, t: (now - L.started) / 1000, label: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), ...d, image, thumb };
-      framesRef.current = [...framesRef.current, frame].slice(-400);
-      setFrames(framesRef.current); setError('');
-      await checkAlerts(frame, true);
+      const d = await postRetry('/api/describe', { image });
+      logFrame(d, v, image, thumb);
     } catch (e) {
       if (e.status === 429) { setError('The free AI is catching its breath. Watching continues, a few moments may be skipped.'); }
       else { setError(e.message || 'Something went wrong while watching.'); if (e.status === 503) stopWatching(); }
@@ -182,11 +201,13 @@ export default function HomeWatch() {
   async function checkAlerts(frame, live = false) {
     const active = rulesRef.current;
     if (!active.length) return;
-    const prev = framesRef.current[framesRef.current.length - 2];
+    const idx = framesRef.current.findIndex((f) => f.id === frame.id);
+    const prev = idx > 0 ? framesRef.current[idx - 1] : null;
     const now = signature(frame);
     if (prev && !now.person && signature(prev).key === now.key) return; // quiet and unchanged: no need to ask the AI
     try {
-      const { fire = [] } = await postRetry('/api/alerts', { frame: textOnly(frame), frames: framesRef.current.map(textOnly), rules: active, events: eventsRef.current });
+      const upTo = framesRef.current.slice(0, idx >= 0 ? idx + 1 : undefined);
+      const { fire = [] } = await postRetry('/api/alerts', { frame: textOnly(frame), frames: upTo.map(textOnly), rules: active, events: eventsRef.current.map(({ thumb, ...e }) => e) });
       for (const f of fire) {
         const rule = active.find((r) => r.id === f.rule_id);
         const v = await post('/api/validate', { claim: f.reason, images: [{ label: frame.label, dataUrl: frame.image }] }).catch(() => ({ supported: true, checked: false }));
