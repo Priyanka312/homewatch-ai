@@ -1,5 +1,5 @@
 // Vision step (one fixed call, not an agent): describe one camera frame as structured JSON.
-import { groq, MODELS, parseJson, errorResponse } from '../../../lib/groq.js';
+import { groqVision, parseJson, errorResponse } from '../../../lib/groq.js';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -17,8 +17,8 @@ export async function POST(req) {
     return Response.json({ error: 'Send one JPEG or PNG frame as a data URL.' }, { status: 400 });
   }
   try {
-    const res = await groq({
-      model: MODELS.vision, temperature: 0.1, max_tokens: 400,
+    const res = await groqVision({
+      temperature: 0.1, max_tokens: 400,
       messages: [{ role: 'user', content: [{ type: 'text', text: PROMPT }, { type: 'image_url', image_url: { url: image } }] }]
     });
     const j = parseJson(res?.choices?.[0]?.message?.content) || {};
