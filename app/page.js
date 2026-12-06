@@ -312,7 +312,6 @@ export default function HomeWatch() {
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /><circle cx="12" cy="11" r="2" /></svg>
           <b>HomeWatch AI</b><span className="pill">Talk to your camera footage</span>
         </div>
-        <span className="note">Footage stays in your browser. Only sampled frames are sent to the AI to be described.</span>
       </div></header>
 
       <main className="wrap">
