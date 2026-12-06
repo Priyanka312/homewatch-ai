@@ -38,9 +38,24 @@ function seek(video, t) {
     video.currentTime = t;
   });
 }
+// One consistent, female English voice for the whole session.
+let chosenVoice = null;
 function pickVoice() {
+  if (chosenVoice) return chosenVoice;
   const v = window.speechSynthesis?.getVoices() || [];
-  return ['Samantha', 'Google US English', 'Microsoft Aria', 'Microsoft Jenny'].map((n) => v.find((x) => x.name.includes(n))).find(Boolean) || v.find((x) => x.lang?.startsWith('en')) || null;
+  if (!v.length) return null;
+  const prefer = ['Microsoft Aria', 'Microsoft Jenny', 'Microsoft Zira', 'Samantha', 'Google US English', 'Karen', 'Moira', 'Tessa'];
+  chosenVoice = prefer.map((n) => v.find((x) => x.name.includes(n))).find(Boolean)
+    || v.find((x) => x.lang?.startsWith('en') && /female|woman/i.test(x.name)) || v.find((x) => x.lang === 'en-US') || v.find((x) => x.lang?.startsWith('en')) || null;
+  return chosenVoice;
+}
+
+// Has anything that matters for alerts changed since the last frame?
+function signature(f) {
+  const text = `${f.summary} ${(f.objects || []).join(' ')} ${(f.tags || []).join(' ')}`.toLowerCase();
+  const person = (f.people || []).length > 0 || /\b(person|people|man|woman|figure|someone)\b/.test(text);
+  const pkg = /\b(box|package|parcel|delivery)\b/.test(text);
+  return { person, key: `${person}|${pkg}|${f.doors}` };
 }
 
 const MIC = <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M12 17v5" /></svg>;
@@ -75,6 +90,7 @@ export default function HomeWatch() {
   useEffect(() => {
     setCanListen(Boolean(window.SpeechRecognition || window.webkitSpeechRecognition));
     window.speechSynthesis?.getVoices();
+    if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = () => pickVoice();
     fetch('/samples/samples.json').then((r) => (r.ok ? r.json() : [])).then((list) => Array.isArray(list) && setSamples(list)).catch(() => {});
     return () => { stopRef.current = true; recRef.current?.abort(); window.speechSynthesis?.cancel(); };
   }, []);
@@ -111,11 +127,11 @@ export default function HomeWatch() {
       L.n += 1;
       const frame = { id: `f${L.n}`, t: (now - L.started) / 1000, label: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), ...d, image, thumb };
       framesRef.current = [...framesRef.current, frame].slice(-400);
-      setFrames(framesRef.current);
+      setFrames(framesRef.current); setError('');
       await checkAlerts(frame, true);
     } catch (e) {
-      setError(e.message || 'Something went wrong while watching.');
-      if (e.status === 503) stopWatching();
+      if (e.status === 429) { setError('The free AI is catching its breath. Watching continues, a few moments may be skipped.'); }
+      else { setError(e.message || 'Something went wrong while watching.'); if (e.status === 503) stopWatching(); }
     } finally { L.busy = false; }
   }
   function onUpload(e) {
@@ -161,6 +177,9 @@ export default function HomeWatch() {
   async function checkAlerts(frame, live = false) {
     const active = rulesRef.current;
     if (!active.length) return;
+    const prev = framesRef.current[framesRef.current.length - 2];
+    const now = signature(frame);
+    if (prev && !now.person && signature(prev).key === now.key) return; // quiet and unchanged: no need to ask the AI
     try {
       const { fire = [] } = await postRetry('/api/alerts', { frame: textOnly(frame), frames: framesRef.current.map(textOnly), rules: active, events: eventsRef.current });
       for (const f of fire) {
@@ -185,7 +204,7 @@ export default function HomeWatch() {
 
   function speak(t) {
     const s = window.speechSynthesis; if (!s) return;
-    s.cancel(); const u = new SpeechSynthesisUtterance(t); const v = pickVoice(); if (v) u.voice = v; s.speak(u);
+    s.cancel(); const u = new SpeechSynthesisUtterance(t); const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US'; s.speak(u);
   }
 
   async function ask(q, spoken = false) {
