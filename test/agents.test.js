@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { searchFrames, spans } from '../lib/timeline.js';
+import { searchFrames, spans, overview } from '../lib/timeline.js';
 import { chatAgent, alertAgent, validateClaim, stripTimes } from '../lib/agents.js';
 
 const frames = [
@@ -81,4 +81,21 @@ test('checker ignores times from the log', async () => {
   await validateClaim({ claim: 'Delivered at 1:50:15 PM.', images: [{ label: 'x', dataUrl: 'data:image/jpeg;base64,AA' }], call: async (b) => { prompt = b.messages[0].content[0].text; return { choices: [{ message: { content: '{"supported":true}' } }] }; } });
   assert.doesNotMatch(prompt, /1:50/);
   assert.match(prompt, /Ignore all times/);
+});
+
+test('overview merges quiet repeats but keeps every moment with people, including late ones', () => {
+  const many = [];
+  for (let i = 0; i < 30; i++) many.push({ id: `q${i}`, t: 20 + i * 5, label: `t${i}`, summary: 'A package sits on the mat, no people.', people: [], objects: ['package'], doors: 'none visible' });
+  const all = [...frames, ...many, { id: 'thief', t: 200, label: '3:20', summary: 'A person in grey picks up the package.', people: ['person in grey'], objects: ['package'], doors: 'none visible' }];
+  const o = overview(all);
+  assert.ok(o.length < 10);
+  assert.equal(o[o.length - 1].id, 'thief');
+  assert.ok(o.some((r) => r.frames >= 30));
+});
+
+test('search keeps the most recent matches when there are too many', () => {
+  const many = Array.from({ length: 50 }, (_, i) => ({ id: `p${i}`, t: i * 5, label: `${i}`, summary: 'package on the mat', people: [], objects: ['package'] }));
+  const r = searchFrames(many, { keywords: 'package', limit: 10 });
+  assert.equal(r[r.length - 1].id, 'p49');
+  assert.ok(r.some((x) => x.note));
 });
