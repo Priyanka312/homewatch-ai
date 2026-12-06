@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { searchFrames, spans } from '../lib/timeline.js';
-import { chatAgent, alertAgent, validateClaim } from '../lib/agents.js';
+import { chatAgent, alertAgent, validateClaim, stripTimes } from '../lib/agents.js';
 
 const frames = [
   { id: 'f1', t: 0, label: '0:00', summary: 'Empty porch, door closed.', people: [], objects: [], tags: ['quiet'], doors: 'closed' },
@@ -72,4 +72,13 @@ test('validator reads a verdict, and fails open on errors', async () => {
   assert.deepEqual(err, { supported: true, checked: false });
   const none = await validateClaim({ claim: 'x', images: [] });
   assert.equal(none.checked, false);
+});
+
+test('checker ignores times from the log', async () => {
+  assert.equal(stripTimes('A package was delivered to the porch at 1:50:15 PM.'), 'A package was delivered to the porch.');
+  assert.equal(stripTimes('Left at 0:10 and taken at 1:45.'), 'Left and taken.');
+  let prompt = '';
+  await validateClaim({ claim: 'Delivered at 1:50:15 PM.', images: [{ label: 'x', dataUrl: 'data:image/jpeg;base64,AA' }], call: async (b) => { prompt = b.messages[0].content[0].text; return { choices: [{ message: { content: '{"supported":true}' } }] }; } });
+  assert.doesNotMatch(prompt, /1:50/);
+  assert.match(prompt, /Ignore all times/);
 });
